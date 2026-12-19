@@ -1,6 +1,6 @@
 # GitOracle 2.0 — MVP Scope and Engineering Plan
 
-Status: Agreed direction; technical implementation pending
+Status: M1 and M2 implemented and locally validated; M3 ingestion/API integration next
 Development branch: `v2-development`
 Baseline: GitOracle 1.0 on `main` (do not modify main during development)
 
@@ -132,4 +132,4 @@ Retain and refactor the initial modules in staged commits; do not delete working
 
 ## 9. Next task
 
-Implement M1 as an isolated tested analysis package on v2-development. Start with small synthetic fixtures, including a change modeled on GitOracle's existing `call_mcp_tool(session, name, args)` signature, then validate against the existing repository. Do not begin the UI or cloud deployment first.
+M1 and M2 are implemented in the isolated `analysis` package. See [M1 implementation](02_m1_analysis_engine.md) and [M2 test impact and validation](03_m2_correctness_and_test_impact.md). Next: M3, implement bounded immutable GitHub snapshot ingestion, caching, job/report endpoints and end-to-end API validation. Do not begin UI or cloud deployment first.

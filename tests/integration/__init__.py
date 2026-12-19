@@ -1,0 +1,1 @@
+"""Trusted fixture pipeline tests."""

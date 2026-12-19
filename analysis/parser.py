@@ -9,7 +9,7 @@ import os
 from pathlib import Path, PurePosixPath
 import tokenize
 
-from .models import CallSite, Diagnostic, ImportBinding, Location, Module, Parameter, Signature, Snapshot, Symbol
+from .models import CallSite, ClassInfo, Diagnostic, ImportBinding, Location, Module, Parameter, Signature, Snapshot, Symbol
 
 MAX_FILES = 2_000
 MAX_FILE_BYTES = 1_000_000
@@ -109,57 +109,85 @@ def _parts(node: ast.AST) -> tuple[str, ...]:
     return ()
 
 
-def _attribute_writes(tree: ast.Module, path: str) -> tuple[tuple[str, ...], tuple[Diagnostic, ...]]:
-    """Conservatively detect direct writes through imported module names.
+def _import_base(name: str, path: str, node: ast.ImportFrom) -> str | None:
+    if not node.level:
+        return node.module
+    package = name.split(".") if path.endswith("/__init__.py") else name.split(".")[:-1]
+    if not package or node.level > len(package):
+        return None
+    parent = package[:len(package) - node.level + 1]
+    return ".".join(parent + ([node.module] if node.module else []))
 
-    Include imports inside functions (without assuming execution order). Alias
-    matches may over-approximate; arbitrary runtime mutation is not modeled.
-    """
-    aliases: dict[tuple[str, ...], set[str]] = {}
+
+def _writes(node: ast.AST) -> tuple[str, ...]:
+    if isinstance(node, ast.Attribute) and isinstance(node.ctx, (ast.Store, ast.Del)):
+        return _parts(node)
+    if (isinstance(node, ast.Call) and isinstance(node.func, ast.Name)
+            and node.func.id in {"setattr", "delattr"} and len(node.args) >= 2):
+        attribute = node.args[1]
+        prefix = _parts(node.args[0])
+        if prefix and isinstance(attribute, ast.Constant) and isinstance(attribute.value, str):
+            return (*prefix, attribute.value)
+        if prefix:
+            return (*prefix, "*")
+    return ()
+
+
+def _attribute_writes(tree: ast.Module, path: str, module: str) -> tuple[tuple[str, ...], tuple[Diagnostic, ...]]:
+    # Include imports in functions and local classes; over-approximate scope.
+    aliases: dict[tuple[str, ...], set[tuple[str, str]]] = {}
     for node in ast.walk(tree):
         if isinstance(node, ast.Import):
             for item in node.names:
                 prefix = (item.asname,) if item.asname else tuple(item.name.split("."))
-                aliases.setdefault(prefix, set()).add(item.name)
-        elif isinstance(node, ast.ImportFrom) and not node.level and node.module:
-            for item in node.names:
-                if item.name != "*":
-                    aliases.setdefault((item.asname or item.name,), set()).add(f"{node.module}.{item.name}")
+                aliases.setdefault(prefix, set()).add((item.name, ""))
+        elif isinstance(node, ast.ImportFrom):
+            base = _import_base(module, path, node)
+            if base:
+                for item in node.names:
+                    if item.name != "*":
+                        prefix = (item.asname or item.name,)
+                        aliases.setdefault(prefix, set()).update({(f"{base}.{item.name}", ""), (base, item.name)})
+        elif isinstance(node, ast.ClassDef):
+            aliases.setdefault((node.name,), set()).add((module, node.name))
     writes, diagnostics = set(), []
     for node in ast.walk(tree):
-        parts = ()
-        if isinstance(node, ast.Attribute) and isinstance(node.ctx, (ast.Store, ast.Del)):
-            parts = _parts(node)
-        elif (isinstance(node, ast.Call) and isinstance(node.func, ast.Name)
-              and node.func.id in {"setattr", "delattr"} and len(node.args) >= 2):
-            attribute = node.args[1]
-            if isinstance(attribute, ast.Constant) and isinstance(attribute.value, str):
-                prefix = _parts(node.args[0])
-                parts = (*prefix, attribute.value) if prefix else ()
-        if len(parts) > 1:
-            for target in sorted(aliases.get(parts[:-1], ())):
-                symbol = f"{target}:{parts[-1]}"
+        parts = _writes(node)
+        for size in range(1, len(parts)):
+            for target, symbol_name in sorted(aliases.get(parts[:size], ())):
+                suffix = ".".join(parts[size:])
+                symbol = f"{target}:{symbol_name + '.' if symbol_name else ''}{suffix}"
+                if symbol not in writes:
+                    diagnostics.append(Diagnostic(location(path, node), "possible imported-module or class attribute mutation", symbol))
                 writes.add(symbol)
-                diagnostics.append(Diagnostic(location(path, node), "possible imported-module attribute mutation", symbol))
     return tuple(sorted(writes)), tuple(diagnostics)
 
 
 class _Calls(ast.NodeVisitor):
-    def __init__(self, path: str, module: str, caller: str, shadowed: set[str]) -> None:
+    def __init__(self, path: str, module: str, caller: str, shadowed: set[str],
+                 instances: dict[str, tuple[tuple[str, ...], int]] | None = None,
+                 self_name: str | None = None) -> None:
         self.path, self.module, self.caller, self.shadowed = path, module, caller, shadowed
+        self.instances, self.self_name = instances or {}, self_name
         self.calls: list[CallSite] = []
         self.diagnostics: list[Diagnostic] = []
 
     def visit_Call(self, node: ast.Call) -> None:
         parts = _parts(node.func)
+        receiver_type = ()
+        receiver_self = len(parts) == 2 and parts[0] == self.self_name
+        if len(parts) == 2 and parts[0] in self.instances:
+            candidate, after_line = self.instances[parts[0]]
+            if node.lineno > after_line:
+                receiver_type = candidate
         expanded = any(isinstance(arg, ast.Starred) for arg in node.args) or any(k.arg is None for k in node.keywords)
         self.calls.append(CallSite(self.caller, self.module, parts, location(self.path, node),
                                    len(node.args), tuple(k.arg for k in node.keywords if k.arg is not None),
-                                   expanded, bool(parts and parts[0] in self.shadowed)))
+                                   expanded, bool(parts and parts[0] in self.shadowed), receiver_type, receiver_self))
         self.generic_visit(node)
 
     def _unsupported_scope(self, node: ast.AST) -> None:
-        self.diagnostics.append(Diagnostic(location(self.path, node), "nested/class/comprehension scope not analyzed in M1", self.caller))
+        self.diagnostics.append(Diagnostic(location(self.path, node), "nested/class/comprehension scope not analyzed", self.caller))
 
     visit_FunctionDef = _unsupported_scope
     visit_AsyncFunctionDef = _unsupported_scope
@@ -178,58 +206,121 @@ def _parse(path: str, text: str) -> Module:
     bindings = _Bindings()
     for stmt in tree.body:
         bindings.visit(stmt)
-    # Mark explicit dynamic namespace constructs. This is not a complete model
-    # of arbitrary Python metaprogramming or import-time side effects.
     globals_written = {n for x in ast.walk(tree) if isinstance(x, ast.Global) for n in x.names}
     dynamic = bindings.star or "__getattr__" in bindings.names or any(
         isinstance(n, ast.Call) and isinstance(n.func, ast.Name) and n.func.id in {"exec", "eval", "globals", "locals"}
         for n in ast.walk(tree)
     )
-    possible_writes, mutation_diagnostics = _attribute_writes(tree, path)
+    possible_writes, mutation_diagnostics = _attribute_writes(tree, path, name)
     diagnostics: list[Diagnostic] = list(mutation_diagnostics)
     if dynamic:
         diagnostics.append(Diagnostic(loc, "dynamic module namespace; binding certainty reduced", name))
-    symbols, imports, calls = [], [], []
+    symbols, imports, calls, classes = [], [], [], []
     module_calls = _Calls(path, name, f"module:{name}", set())
+
+    def function(stmt, safe, owner=None, method_kind="FUNCTION"):
+        qualname = f"{owner.split(':', 1)[1]}.{stmt.name}" if owner else stmt.name
+        symbol = Symbol(f"{name}:{qualname}", name, qualname, location(path, stmt), _signature(stmt.args),
+                        _fingerprint(stmt), safe, "METHOD" if owner else "FUNCTION", owner, method_kind)
+        symbols.append(symbol)
+        if not safe:
+            diagnostics.append(Diagnostic(symbol.location, "decorated, rebound or dynamic function binding", symbol.id))
+        local = _Bindings()
+        for part in stmt.body:
+            local.visit(part)
+        param_names = {p.name for p in symbol.signature.parameters}
+        shadowed = set(local.names) | param_names | globals_written
+        nodes = tuple(ast.walk(stmt))
+        writes = {parts[0] for node in nodes if (parts := _writes(node))}
+        # Treat anything besides direct receiver calls as a possible escape
+        # (aliasing, passing to another function, return, namespace access).
+        receiver_nodes = {id(n.func.value) for n in nodes if isinstance(n, ast.Call)
+                          and isinstance(n.func, ast.Attribute) and isinstance(n.func.value, ast.Name)}
+        escaped = {n.id for n in nodes if isinstance(n, ast.Name) and isinstance(n.ctx, ast.Load)
+                   and id(n) not in receiver_nodes}
+        instances = {}
+        # Only once-bound, unconditional direct assignments in the function body.
+        for part in stmt.body:
+            target = part.targets[0] if isinstance(part, ast.Assign) and len(part.targets) == 1 else (
+                part.target if isinstance(part, ast.AnnAssign) else None)
+            if not isinstance(target, ast.Name) or not isinstance(part.value, ast.Call):
+                continue
+            candidate = _parts(part.value.func)
+            if (candidate and candidate[0] not in shadowed and target.id not in param_names | globals_written | writes | escaped
+                    and local.names[target.id] == 1):
+                instances[target.id] = (candidate, part.end_lineno or part.lineno)
+        self_name = None
+        if owner and method_kind in {"INSTANCE", "CLASS"} and symbol.signature.parameters:
+            first = symbol.signature.parameters[0]
+            if first.kind in {"POSITIONAL_ONLY", "POSITIONAL_OR_KEYWORD"} and first.name not in local.names:
+                self_name = first.name
+        visitor = _Calls(path, name, symbol.id, shadowed, instances, self_name)
+        for part in stmt.body:
+            visitor.visit(part)
+        calls.extend(visitor.calls)
+        diagnostics.extend(visitor.diagnostics)
+
     for stmt in tree.body:
         if isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef)):
             safe = bindings.names[stmt.name] == 1 and stmt.name not in globals_written and not stmt.decorator_list and not dynamic
-            symbol = Symbol(f"{name}:{stmt.name}", name, stmt.name, location(path, stmt), _signature(stmt.args),
-                            _fingerprint(stmt), safe)
-            symbols.append(symbol)
-            if not safe:
-                diagnostics.append(Diagnostic(symbol.location, "decorated, rebound or dynamic function binding", symbol.id))
-            local_bindings = _Bindings()
+            function(stmt, safe)
+        elif isinstance(stmt, ast.ClassDef):
+            owner = f"{name}:{stmt.name}"
+            safe = bindings.names[stmt.name] == 1 and stmt.name not in globals_written and not stmt.decorator_list and not dynamic and not stmt.keywords and not getattr(stmt, "type_params", ())
+            class_bindings = _Bindings()
             for part in stmt.body:
-                local_bindings.visit(part)
-            shadowed = set(local_bindings.names) | {p.name for p in symbol.signature.parameters} | globals_written
-            visitor = _Calls(path, name, symbol.id, shadowed)
+                class_bindings.visit(part)
+            base_parts = tuple(_parts(base) for base in stmt.bases)
+            hazards = {"__getattr__", "__getattribute__", "__setattr__", "__new__", "__init_subclass__", "__slots__"}
+            lookup = safe and len(base_parts) <= 1 and all(base_parts) and not (hazards & class_bindings.names.keys()) and not class_bindings.star
+            # Keep class identity separate from method bodies so edits to a method
+            # do not mark every constructor as changed.
+            header = ast.ClassDef(name=stmt.name, bases=stmt.bases, keywords=stmt.keywords, decorator_list=stmt.decorator_list,
+                                  body=[part for part in stmt.body if not isinstance(part, (ast.FunctionDef, ast.AsyncFunctionDef))])
+            symbols.append(Symbol(owner, name, stmt.name, location(path, stmt), Signature(()), _fingerprint(header), safe, "CLASS"))
+            instance_writes = set()
             for part in stmt.body:
-                visitor.visit(part)
-            calls.extend(visitor.calls)
-            diagnostics.extend(visitor.diagnostics)
+                if not isinstance(part, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                    continue
+                decorators = tuple(_parts(d) for d in part.decorator_list)
+                kind = "INSTANCE"
+                known = not decorators
+                if decorators in {(("staticmethod",),), (("classmethod",),)} and decorators[0][0] not in bindings.names and decorators[0][0] not in class_bindings.names:
+                    kind = "STATIC" if decorators[0][0] == "staticmethod" else "CLASS"
+                    known = True
+                method_safe = safe and class_bindings.names[part.name] == 1 and known
+                function(part, method_safe, owner, kind)
+                if kind in {"INSTANCE", "CLASS"}:
+                    positional = part.args.posonlyargs + part.args.args
+                    if positional:
+                        first = positional[0].arg
+                        instance_writes.update(w[1] for n in ast.walk(part) if len(w := _writes(n)) == 2 and w[0] == first)
+                        if any(isinstance(n, ast.Attribute) and _parts(n) == (first, "__dict__") for n in ast.walk(part)):
+                            instance_writes.add("*")
+            classes.append(ClassInfo(owner, base_parts, tuple(sorted(class_bindings.names)), tuple(sorted(instance_writes)), lookup))
+            if not lookup:
+                diagnostics.append(Diagnostic(location(path, stmt), "class hierarchy or dynamic attribute lookup not fully modeled", owner))
         elif isinstance(stmt, ast.Import):
             for alias in stmt.names:
                 local = alias.asname or alias.name.split(".")[0]
                 safe = bindings.names[local] == 1 and local not in globals_written and not dynamic
-                if "." in alias.name and not alias.asname:
-                    diagnostics.append(Diagnostic(location(path, stmt), "unaliased dotted import not resolved in M1", alias.name))
-                    continue
-                imports.append(ImportBinding(name, local, alias.name, None, location(path, stmt), safe))
+                prefix = (alias.asname,) if alias.asname else tuple(alias.name.split("."))
+                imports.append(ImportBinding(name, local, alias.name, None, location(path, stmt), safe, prefix))
         elif isinstance(stmt, ast.ImportFrom):
+            base = _import_base(name, path, stmt)
             for alias in stmt.names:
                 local = alias.asname or alias.name
-                if stmt.level or alias.name == "*" or not stmt.module:
-                    diagnostics.append(Diagnostic(location(path, stmt), "relative or wildcard import not resolved in M1", local))
+                if alias.name == "*" or not base:
+                    diagnostics.append(Diagnostic(location(path, stmt), "wildcard or invalid relative import not resolved", local))
                     continue
                 safe = bindings.names[local] == 1 and local not in globals_written and not dynamic
-                imports.append(ImportBinding(name, local, stmt.module, alias.name, location(path, stmt), safe))
+                imports.append(ImportBinding(name, local, base, alias.name, location(path, stmt), safe, (local,)))
         else:
             module_calls.visit(stmt)
     calls.extend(module_calls.calls)
     diagnostics.extend(module_calls.diagnostics)
     return Module(name, path, _fingerprint(text.encode()), loc, tuple(symbols), tuple(imports), tuple(calls),
-                  tuple(diagnostics), tuple(sorted(set(bindings.names) | globals_written)), dynamic, possible_writes)
+                  tuple(diagnostics), tuple(sorted(set(bindings.names) | globals_written)), dynamic, possible_writes, tuple(classes))
 
 
 def index_sources(sources: dict[str, str]) -> Snapshot:

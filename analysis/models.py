@@ -59,6 +59,18 @@ class Symbol:
     signature: Signature
     fingerprint: str
     safe_binding: bool
+    kind: str = "FUNCTION"
+    owner_class: str | None = None
+    method_kind: str = "FUNCTION"
+
+
+@dataclass(frozen=True)
+class ClassInfo:
+    id: str
+    bases: tuple[tuple[str, ...], ...]
+    bound_names: tuple[str, ...]
+    instance_writes: tuple[str, ...]
+    safe_lookup: bool
 
 
 @dataclass(frozen=True)
@@ -69,6 +81,7 @@ class ImportBinding:
     target_name: str | None
     location: Location
     safe_binding: bool
+    prefix: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -81,6 +94,8 @@ class CallSite:
     keywords: tuple[str, ...]
     expanded: bool
     shadowed: bool
+    receiver_type: tuple[str, ...] = ()
+    receiver_self: bool = False
 
 
 @dataclass(frozen=True)
@@ -103,6 +118,7 @@ class Module:
     bound_names: tuple[str, ...]
     dynamic_bindings: bool
     possible_attribute_writes: tuple[str, ...] = ()
+    classes: tuple[ClassInfo, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -124,6 +140,16 @@ class Edge:
 class ResolvedCall:
     call: CallSite
     target: Symbol
+    implicit_args: int = 0
+    certain: bool = True
+    receiver_class: str | None = None
+
+
+@dataclass(frozen=True)
+class MissingCall:
+    call: CallSite
+    anchor: str
+    name: str
 
 
 @dataclass(frozen=True)
@@ -138,6 +164,7 @@ class Resolution:
     calls: tuple[ResolvedCall, ...]
     imports: tuple[ResolvedImport, ...]
     diagnostics: tuple[Diagnostic, ...]
+    missing_calls: tuple[MissingCall, ...] = ()
 
 
 @dataclass(frozen=True)

@@ -1,4 +1,4 @@
-"""Compare top-level function definitions without treating parse gaps as deletions."""
+"""Compare indexed definitions without treating parse gaps as deletions."""
 from collections import Counter
 
 from .models import Change, Snapshot
@@ -23,7 +23,8 @@ def compare_symbols(base: Snapshot, head: Snapshot) -> tuple[Change, ...]:
     blocked_symbols = old_blocked_symbols | new_blocked_symbols
     changes = []
     for symbol_id in sorted(old.keys() | new.keys()):
-        if symbol_id.split(":", 1)[0] in blocked_modules or symbol_id in blocked_symbols:
+        if (symbol_id.split(":", 1)[0] in blocked_modules or symbol_id in blocked_symbols
+                or any(s and s.owner_class in blocked_symbols for s in (old.get(symbol_id), new.get(symbol_id)))):
             continue
         before, after = old.get(symbol_id), new.get(symbol_id)
         if before is None:
