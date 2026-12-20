@@ -36,11 +36,11 @@ POST /api/v2/jobs
   "base": "main",
   "head": "v2-development",
   "max_depth": 5,
-  "max_nodes": 100
+  "max_nodes": 20
 }
 ```
 
-The request returns HTTP 202 with a job ID, status URL and current state. The worker resolves moving refs at execution time, not at submission time. For an explicitly reproducible comparison, supply full 40-character commit SHAs. A branch, tag, or SHA is resolved once and subsequent reads use its immutable tree and blob identifiers. Base and head are compared directly; no merge simulation is performed.
+The example uses a lower traversal node cap for the large main-to-V2 comparison. The API defaults to 100 for smaller changes. The request returns HTTP 202 with a job ID, status URL and current state. The worker resolves moving refs at execution time, not at submission time. For an explicitly reproducible comparison, supply full 40-character commit SHAs. A branch, tag, or SHA is resolved once and subsequent reads use its immutable tree and blob identifiers. Base and head are compared directly; no merge simulation is performed.
 
 Alternatively provide `{"repository":"owner/repo","pull_request":42}`. The PR must have both base and head in the same public repository; fork PRs and private repos are rejected.
 
@@ -99,6 +99,22 @@ The optional loopback smoke runs an actual Uvicorn server, uses HTTP requests to
 | LLM requests | 0 | 0 |
 
 The warmer run rechecks repository and refs, then serves the exact same report. Changing traversal settings forces report recomputation but reuses both cached snapshots (3 upstream calls). Local timings use a simulated upstream, not real internet latency or a performance SLA. M2's independent trusted runtime fixture still passes: three actual failing tests were included among four recommended candidates. Returned reports do not label candidates as observed failures.
+
+## Actual GitOracle source replay
+
+An additional offline REST replay used the real repository tree manifests from GitHub for `main` at `5ffd08a4b65f12234f0b5cefd729741bba2a6139` and the M3 implementation commit `f01e5cdd5c3507f9d8ee6141613fb5c897eaef5b`. All 79 Python file instances (15 base, 64 head) were verified against the returned Git blob SHA and sizes before serving their bytes to the test transport. This validates the full API pipeline against actual committed source bytes without sending an external request for each blob.
+
+| Real source replay | Cold | Repeat |
+|---|---:|---:|
+| Simulated GitHub HTTP requests | 62 | 3 |
+| Shared blob reuses | 22 | 0 |
+| Report cache hit | No | Yes |
+| Worker elapsed (ms, local replay) | 1350.49 | 50.01 |
+| LLM calls | 0 | 0 |
+
+With `max_nodes=20`, the comparison returned 261 changed symbols, 944 potential-impact entries, 3,597 unresolved diagnostics across both snapshots and zero verified static incompatibilities. The head adds many analyzer/test/fixture files; 93 name-based test candidates are not a count of real failing tests. The report's JSON HTTP payload was approximately 1.87 MB. M4 should summarize/filter the report instead of rendering every diagnostic at once. The underlying Python resolution limitations remain documented in M2.
+
+A cold comparison of these two revisions requires an estimated 62 actual GitHub REST calls (57 unique blobs + 5 metadata/tree requests), more than the published 60 request/hour anonymous quota, so use **one** suitably restricted read-only GitHub token for this example; the warm comparison requires only three metadata/ref requests. Live upstream network validation is still pending. No LLM API key is necessary.
 
 ## Next: M4
 
