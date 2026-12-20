@@ -29,3 +29,6 @@ param_test_results.json
 # OS
 .DS_Store
 Thumbs.db
+
+# GitOracle V2 persistent local cache and job database
+.gitoracle_v2/

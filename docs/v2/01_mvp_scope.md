@@ -1,6 +1,6 @@
 # GitOracle 2.0 — MVP Scope and Engineering Plan
 
-Status: M1 and M2 implemented and locally validated; M3 ingestion/API integration next
+Status: M1–M3 implemented and locally validated; M4 developer UI next
 Development branch: `v2-development`
 Baseline: GitOracle 1.0 on `main` (do not modify main during development)
 
@@ -114,7 +114,7 @@ Retain and refactor the initial modules in staged commits; do not delete working
 
 1. **M1: Local deterministic proof.** Build two tiny fixture snapshots; extract qualified definitions and imports; create reverse dependency graph; compare function signature changes; emit JSON/CLI report. No GitHub, LLM or UI dependency.
 2. **M2: Correctness and evidence.** Add import/call resolution, test mapping, deleted-symbol detection, dependency paths, unsupported-feature handling and fixture assertions.
-3. **M3: API and repository ingestion.** Immutable commit snapshots, bounded fetching, disk/relational persistence, job states and caching, status/report endpoints; preserve authorization boundaries. Replace v1's global monkey-patching, unsafe/path-dependent session history, permissive CORS defaults and sync calls in async path.
+3. **M3: API and repository ingestion.** Immutable commit snapshots, bounded fetching, disk/relational persistence, job states and caching, status/report endpoints; preserve authorization boundaries. Isolate V2 from v1's global monkey-patching, unsafe/path-dependent session history, permissive CORS defaults and sync calls in async path. Legacy chat remains separate until safely migrated.
 4. **M4: Developer product.** Repository overview, evidence-linked code graph, base/head selection, impact report and optional explanations. No new complex UI until analysis is validated.
 5. **M5: Production-minded demo.** Containerization, CI, deployment, health checks, observability and rate limits. Public deployment never executes arbitrary repository code.
 6. **M6: Evaluation.** Reproducible benchmark dataset and baseline comparison, precision/recall of supported static findings and impacted-test candidates, unresolved-edge rate, analysis p50/p95, peak memory, cache hit rate, GitHub request count and LLM calls/tokens. Publish real measurements with fixture and language limitations.
@@ -132,4 +132,4 @@ Retain and refactor the initial modules in staged commits; do not delete working
 
 ## 9. Next task
 
-M1 and M2 are implemented in the isolated `analysis` package. See [M1 implementation](02_m1_analysis_engine.md) and [M2 test impact and validation](03_m2_correctness_and_test_impact.md). Next: M3, implement bounded immutable GitHub snapshot ingestion, caching, job/report endpoints and end-to-end API validation. Do not begin UI or cloud deployment first.
+M1, M2 and M3 are implemented. See [M1 implementation](02_m1_analysis_engine.md), [M2 test impact and validation](03_m2_correctness_and_test_impact.md), and [M3 API and repository ingestion](04_m3_api_and_ingestion.md). Next: M4, build the developer UI around the V2 job/report contract. Keep the deterministic flow independent of the optional LLM explanation and defer public deployment until M5.
