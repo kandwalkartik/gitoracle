@@ -1,4 +1,23 @@
-# GitOracle — GitHub Intelligence Oracle
+# GitOracle 2.0 — Python change impact
+
+Compare two revisions of a public GitHub repository. Inspect incompatible calls and imports, follow dependency paths to callers, and see which tests are worth rerunning. Each finding links back to the relevant revision. The V2 analysis uses Python's AST and runs without an LLM key.
+
+## Run the V2 dashboard
+
+On the `v2-development` branch, use a Python 3.10+ virtual environment in the project root.
+
+```sh
+python -m pip install -r requirements-v2.txt
+python -m uvicorn v2_api:app --host 127.0.0.1 --port 8000 --workers 1 --no-proxy-headers
+```
+
+Open [the dashboard](http://127.0.0.1:8000/) to explore a sample with no GitHub requests. For a live comparison, choose **New analysis**. If you already have a V2 job ID, choose **Open job**.
+
+See the [dashboard walkthrough](docs/v2/05_m4_dashboard.md), [GitHub token setup and API limits](docs/v2/04_m3_api_and_ingestion.md), and [engineering plan](docs/v2/01_mvp_scope.md).
+
+---
+
+# GitOracle 1.0 — GitHub Intelligence Oracle
 ### IBM AI Developer Capstone Project
 
 GitOracle answers questions about public GitHub repositories in natural language. It combines a custom MCP (Model Context Protocol) server, a ReAct agent with human approval for selected actions, and a LangGraph router with four specialist agents.

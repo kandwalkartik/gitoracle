@@ -1,6 +1,6 @@
 # GitOracle 2.0 — MVP Scope and Engineering Plan
 
-Status: M1–M3 implemented and locally validated; M4 developer UI next
+M1 through M4 are implemented and locally validated. M5 covers deployment.
 Development branch: `v2-development`
 Baseline: GitOracle 1.0 on `main` (do not modify main during development)
 
@@ -132,4 +132,6 @@ Retain and refactor the initial modules in staged commits; do not delete working
 
 ## 9. Next task
 
-M1, M2 and M3 are implemented. See [M1 implementation](02_m1_analysis_engine.md), [M2 test impact and validation](03_m2_correctness_and_test_impact.md), and [M3 API and repository ingestion](04_m3_api_and_ingestion.md). Next: M4, build the developer UI around the V2 job/report contract. Keep the deterministic flow independent of the optional LLM explanation and defer public deployment until M5.
+The [analysis engine](02_m1_analysis_engine.md), [test impact rules](03_m2_correctness_and_test_impact.md), [job API](04_m3_api_and_ingestion.md) and [developer dashboard](05_m4_dashboard.md) now work together. The dashboard explains findings using rule messages, dependency paths and source links. Optional LLM explanations remain deferred.
+
+M5 covers containerization, continuous integration and deployment of the single-worker V2 service. Preserve the offline sample and validate access controls, resource budgets and storage before opening the service to the public.

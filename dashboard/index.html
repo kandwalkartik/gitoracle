@@ -1,0 +1,38 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#0b0f14">
+  <title>GitOracle · Change impact</title>
+  <link rel="icon" href="/dashboard/mark.svg">
+  <link rel="stylesheet" href="/dashboard/style.css">
+  <script type="module" src="/dashboard/app.js"></script>
+</head>
+<body>
+  <a class="skip" href="#content">Skip to report</a>
+  <div id="shade" hidden></div>
+  <aside id="rail" aria-label="Sidebar">
+    <a href="#sample" class="brand" aria-label="GitOracle sample overview"><img src="/dashboard/mark.svg" alt="" width="33" height="33"><span>GitOracle</span></a>
+    <nav id="nav" aria-label="Report pages"></nav>
+    <div class="rail-bottom">
+      <button data-action="settings"><i data-icon="settings"></i>Settings</button>
+      <a href="/docs" target="_blank" rel="noopener noreferrer"><i data-icon="book"></i>API docs<i class="end" data-icon="arrowUp"></i></a>
+      <div id="api"><span class="light"></span><span id="apiState">Checking API</span></div>
+    </div>
+  </aside>
+  <div id="workspace">
+    <header class="topbar">
+      <button class="icon" id="menu" aria-label="Toggle sidebar" aria-controls="rail" data-action="menu"><i data-icon="panel"></i></button>
+      <span class="divider"></span>
+      <div class="crumb"><span>Workspace</span><i data-icon="right"></i><b id="page">Overview</b></div>
+      <button class="search" data-action="search" aria-label="Search report"><i data-icon="search"></i><span>Search report</span><kbd>Ctrl K</kbd></button>
+      <button data-action="new" class="primary"><i data-icon="plus"></i>New analysis</button>
+    </header>
+    <main id="content" tabindex="-1"><div class="empty">Opening workspace…</div></main>
+  </div>
+  <dialog id="modal" aria-labelledby="dialogTitle"></dialog>
+  <div id="toast" role="status" hidden></div>
+  <noscript>Enable JavaScript to open the GitOracle dashboard.</noscript>
+</body>
+</html>

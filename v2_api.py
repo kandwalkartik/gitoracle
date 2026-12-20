@@ -12,7 +12,8 @@ import httpx
 from fastapi import APIRouter, Depends, FastAPI, Header, HTTPException, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import JSONResponse
+from fastapi.responses import FileResponse, JSONResponse
+from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from ingestion.github import AnalysisError, Limits, normalize_repository, validate_ref
@@ -179,6 +180,22 @@ def create_app(*, db_path: str | Path | None = None, client_factory: Callable[[]
         return require(jobs(request).cancel(job_id.hex))
 
     application.include_router(router)
+
+    ui = Path(__file__).resolve().parent / "dashboard"
+
+    @application.get("/", include_in_schema=False)
+    def dashboard():
+        return FileResponse(ui / "index.html", headers={
+            "Cache-Control": "no-cache",
+            "Content-Security-Policy": (
+                "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; "
+                "connect-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'"
+            ),
+            "Referrer-Policy": "no-referrer",
+            "X-Content-Type-Options": "nosniff",
+        })
+
+    application.mount("/dashboard", StaticFiles(directory=ui), name="dashboard")
     return application
 
 
