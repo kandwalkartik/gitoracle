@@ -14,7 +14,7 @@ import httpx
 
 from analysis import analyze, index_sources
 from analysis.diff import compare_symbols
-from ingestion.github import AnalysisError, GitHubClient, Limits
+from ingestion.github import AnalysisError, GitHubClient, GitHubCooldown, Limits
 from ingestion.snapshots import SNAPSHOT_CACHE_VERSION, SnapshotReader
 from services.storage import Store, cache_key
 
@@ -46,12 +46,14 @@ class AnalysisJobs:
         self.lock = threading.RLock()
         self.events: dict[str, threading.Event] = {}
         self.admissions: deque[tuple[float, str]] = deque()
+        self.github_cooldown = GitHubCooldown()
         self.closed = False
 
     def submit(self, request: dict, client: str) -> dict:
         with self.lock:
             if self.closed:
                 raise AnalysisError("UNAVAILABLE", "Analysis service is shutting down")
+            self.github_cooldown.check()
             now = time.monotonic()
             while self.admissions and self.admissions[0][0] <= now - 60:
                 self.admissions.popleft()
@@ -125,7 +127,7 @@ class AnalysisJobs:
                 checkpoint()
                 self.store.update_job(job_id, "running")
             with self.client_factory() as client:
-                github = GitHubClient(client, self.limits, checkpoint)
+                github = GitHubClient(client, self.limits, checkpoint, self.github_cooldown)
                 repo = github.repository(request["repository"])
                 if request["pull_request"] is not None:
                     base_ref, head_ref = github.pull_request(repo, request["pull_request"])
@@ -139,8 +141,7 @@ class AnalysisJobs:
                 metrics["report_cache_hit"] = cached is not None
                 if cached is None:
                     reader = SnapshotReader(github, self.store)
-                    base_sources = reader.load(repo, base_rev)
-                    head_sources = base_sources if base_rev == head_rev else reader.load(repo, head_rev)
+                    base_sources, head_sources = reader.load_pair(repo, base_rev, head_rev)
                     checkpoint()
                     base = index_sources(base_sources)
                     head = base if base_rev == head_rev else index_sources(head_sources)

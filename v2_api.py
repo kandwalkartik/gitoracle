@@ -23,6 +23,17 @@ from services.storage import Store
 MAX_BODY = 8192
 
 
+class DashboardFiles(StaticFiles):
+    """Revalidate local UI modules together when the developer updates a checkout."""
+    async def get_response(self, path, scope):
+        response = await super().get_response(path, scope)
+        response.headers["Cache-Control"] = "no-cache"
+        # ES modules require a JavaScript MIME type even on hosts with custom file associations.
+        if path.endswith(".js") and response.status_code == 200:
+            response.headers["Content-Type"] = "text/javascript; charset=utf-8"
+        return response
+
+
 class JobRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
     repository: str = Field(min_length=3, max_length=240)
@@ -92,7 +103,7 @@ def _public_job(job: dict) -> dict:
 
 
 def _error(exc: AnalysisError) -> HTTPException:
-    status = {"QUEUE_FULL": 429, "SUBMISSION_RATE_LIMIT": 429, "UNAVAILABLE": 503,
+    status = {"QUEUE_FULL": 429, "SUBMISSION_RATE_LIMIT": 429, "GITHUB_RATE_LIMIT": 429, "UNAVAILABLE": 503,
               "REPORT_NOT_READY": 409, "REPORT_EXPIRED": 410}.get(exc.code, 500)
     headers = {"Retry-After": str(exc.retry_after)} if exc.retry_after is not None else None
     return HTTPException(status, detail={"code": exc.code, "message": exc.message}, headers=headers)
@@ -103,7 +114,7 @@ def create_app(*, db_path: str | Path | None = None, client_factory: Callable[[]
                max_pending: int = 4, job_timeout: int = 120, submissions_per_minute: int = 12,
                per_client_per_minute: int = 4, cache_bytes: int = 64_000_000) -> FastAPI:
     path = db_path or os.getenv("GITORACLE_V2_DB", ".gitoracle_v2/analysis.sqlite3")
-    token = os.getenv("GITORACLE_V2_GITHUB_TOKEN") or None
+    token = os.getenv("GITORACLE_V2_GITHUB_TOKEN", "").strip() or None
     factory = client_factory or (lambda: default_http_client(token))
     key = access_key if access_key is not None else os.getenv("GITORACLE_V2_API_KEY")
     origins = allowed_origins or tuple(x.strip() for x in os.getenv("GITORACLE_V2_ALLOWED_ORIGINS", "").split(",") if x.strip())
@@ -153,6 +164,13 @@ def create_app(*, db_path: str | Path | None = None, client_factory: Callable[[]
     def health():
         return {"status": "ok", "engine": "GitOracle M2", "llm_required": False}
 
+    @router.get("/github/status")
+    def github_status(request: Request):
+        """Local configuration only. No GitHub requests or credential validation."""
+        return JSONResponse({"token_configured": bool(token),
+                             "retry_after": jobs(request).github_cooldown.retry_after()},
+                            headers={"Cache-Control": "no-store"})
+
     @router.post("/jobs", status_code=202)
     def submit(body: JobRequest, request: Request):
         try:
@@ -195,7 +213,7 @@ def create_app(*, db_path: str | Path | None = None, client_factory: Callable[[]
             "X-Content-Type-Options": "nosniff",
         })
 
-    application.mount("/dashboard", StaticFiles(directory=ui), name="dashboard")
+    application.mount("/dashboard", DashboardFiles(directory=ui), name="dashboard")
     return application
 
 

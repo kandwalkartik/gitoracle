@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from dataclasses import asdict
 
-from ingestion.github import AnalysisError, GitHubClient, Repository, Revision, decode_source
+from ingestion.github import AnalysisError, GitHubClient, Repository, Revision, SourceFile, decode_source
 from services.storage import Store, cache_key
 
 SNAPSHOT_CACHE_VERSION = "sources-v1"
@@ -16,16 +16,31 @@ class SnapshotReader:
         self.snapshot_cache_hits = 0
         self.blob_cache_hits = 0
 
-    def load(self, repo: Repository, rev: Revision) -> dict[str, str]:
-        key = cache_key([SNAPSHOT_CACHE_VERSION, repo.id, repo.full_name, asdict(rev), asdict(self.github.limits)])
-        cached = self.store.get("snapshot", key)
-        if cached is not None:
-            self.snapshot_cache_hits += 1
-            for file in cached["files"]:
-                self.blobs[file["blob_sha"]] = (file["size"], file["text"])
-            return {f["path"]: f["text"] for f in cached["files"]}
+    def load_pair(self, repo: Repository, base: Revision, head: Revision) -> tuple[dict, dict]:
+        # Plan both revisions first. A cached head can also supply base blobs.
+        sources, pending = {}, {}
+        for rev in dict.fromkeys((base, head)):
+            self.github.checkpoint()
+            key = cache_key([SNAPSHOT_CACHE_VERSION, repo.id, repo.full_name, asdict(rev), asdict(self.github.limits)])
+            cached = self.store.get("snapshot", key)
+            if cached is not None:
+                self.snapshot_cache_hits += 1
+                for file in cached["files"]:
+                    self.blobs[file["blob_sha"]] = (file["size"], file["text"])
+                sources[rev] = {f["path"]: f["text"] for f in cached["files"]}
+            else:
+                pending[rev] = (key, self.github.files(repo, rev))
+
+        missing = {file.blob_sha for _, files in pending.values() for file in files
+                   if file.blob_sha not in self.blobs}
+        self.github.check_blob_budget(len(missing))
+        for rev, (key, files) in pending.items():
+            sources[rev] = self._download(repo, key, files)
+        return sources[base], sources[head]
+
+    def _download(self, repo: Repository, key: str, entries: tuple[SourceFile, ...]) -> dict[str, str]:
         files, text_bytes = [], 0
-        for file in self.github.files(repo, rev):
+        for file in entries:
             self.github.checkpoint()
             previous = self.blobs.get(file.blob_sha)
             if previous is not None:

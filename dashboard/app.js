@@ -1,5 +1,5 @@
 import { $, all, esc, icon, num, pages, ruleNames, short, sourceLabel, tag, titleCase, tones } from './ui.js'
-import { indexGraph, mapHTML, mountGraph } from './graph.js'
+import { indexGraph, mapHTML, mountGraph } from './graph.js?v=2'
 
 const content=$('#content'), modal=$('#modal')
 const JOB=/^(?:[0-9a-f]{32}|[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})$/i
@@ -72,17 +72,21 @@ async function api(path,options={}) {
   const headers={'Accept':'application/json'}
   if(options.body) headers['Content-Type']='application/json'
   if(accessKey) headers['X-GitOracle-Key']=accessKey
-  const res=await fetch('/api/v2/jobs'+path,{...options,headers,redirect:'error',cache:'no-store'})
+  const res=await fetch('/api/v2'+path,{...options,headers,redirect:'error',cache:'no-store'})
   const body=await res.json()
   if(!res.ok) {
     const d=body.detail||{}, fields=d.fields?.map(f=>f.location.slice(1).join(' ')).filter(Boolean)
     const message=d.message||'The API could not complete the request.'
-    throw Object.assign(new Error(message+(fields?.length?' ('+fields.join(', ')+')':'')),{code:d.code,status:res.status})
+    throw Object.assign(new Error(message+(fields?.length?' ('+fields.join(', ')+')':'')),{code:d.code,status:res.status,retry_after:Number(res.headers.get('Retry-After'))})
   }
   return body
 }
 const help={
-  GITHUB_RATE_LIMIT:'Wait for GitHub’s allowance to reset, or set GITORACLE_V2_GITHUB_TOKEN in the server terminal and restart it.',
+  GITHUB_RATE_LIMIT:'GitHub has paused live requests. Saved reports and the sample are still available.',
+  GITHUB_AUTH:'GitHub rejected the server token. Check GITORACLE_V2_GITHUB_TOKEN in the server terminal and restart GitOracle.',
+  GITHUB_NETWORK:'GitHub could not be reached. Check the connection or open the sample report.',
+  GITHUB_UPSTREAM:'GitHub returned an unexpected response. Try again later or open the sample report.',
+  REQUEST_BUDGET:'This comparison needs more GitHub requests than the per-job limit. Try a smaller repository.',
   GITHUB_NOT_ACCESSIBLE:'Check the repository name, branch names or commit SHAs, and the server’s GitHub token.',
   ANALYSIS_LIMIT:'Try a smaller change or lower the node limit in Advanced settings.',
   PR_FORK_UNSUPPORTED:'Select a pull request with both branches in the same public repository.',
@@ -91,7 +95,35 @@ const help={
   SUBMISSION_RATE_LIMIT:'Wait a minute before starting another analysis.',
   QUEUE_FULL:'Wait for an active job to finish, then try again.'
 }
-function explain(e) {return help[e.code]||e.message||'Check the local API connection.'}
+function retryTime(delay,at=Date.now()/1000) {
+  if(!delay) return ''
+  const when=at+delay
+  if(when<=Date.now()/1000) return 'The suggested wait has elapsed. You can try again.'
+  const time=new Date(when*1000).toLocaleTimeString()
+  return 'Try again after '+time+' local time.'
+}
+function explain(e,at) {
+  const info=help[e.code]||e.message||'Check the local API connection.'
+  if(e.code==='GITHUB_QUOTA_LOW') return info+' Try a smaller repository or configure GITORACLE_V2_GITHUB_TOKEN on the server if running anonymously.'
+  if(e.code==='GITHUB_RATE_LIMIT') return info+' '+retryTime(e.retry_after,at)
+  return info
+}
+async function showGitHubStatus(form) {
+  const hint=form.querySelector('#githubStatus')
+  try {
+    const state=await api('/github/status')
+    if(!form.isConnected)return
+    if(state.retry_after) {
+      hint.textContent='GitHub requests paused. '+retryTime(state.retry_after)
+      hint.classList.add('paused')
+    }else{
+      hint.textContent=state.token_configured?'GitHub token configured on server.':
+        'No GitHub token configured. Larger repositories can exceed the anonymous request limit.'
+    }
+  }catch(e){
+    hint.textContent=e.status===401?'This server requires a GitOracle access key.':'Unable to check server settings.'
+  }
+}
 function input(name,label,value='',attrs='') {
   return '<label>'+label+'<input name="'+name+'" value="'+esc(value)+'" '+attrs+'></label>'
 }
@@ -111,8 +143,11 @@ function newJob(previous) {
    input('head','Head',req.head||'','required placeholder="Branch, tag or SHA" maxlength="200"')+'</div>'+
    '<div id="pr">'+input('pull_request','Pull request number',req.pull_request||'','type="number" required min="1" max="2147483647" placeholder="42"')+
    '<p>Both branches must belong to this repository.</p></div>'+
-   '<details><summary>Advanced settings</summary>'+limits(req)+'<p>Depth 0–8, nodes 1–200. For large comparisons, start with 20 nodes.</p></details>'+footer('Run analysis','play')+'</form>')
+   '<details><summary>Advanced settings</summary>'+limits(req)+'<p>Depth 0–8, nodes 1–200. For large comparisons, start with 20 nodes.</p></details>'+
+   '<div class="connection"><span id="githubStatus" aria-live="polite">Checking server settings…</span>'+
+   '<button type="button" data-action="sample" class="textBtn">Open offline sample '+icon('arrow',14)+'</button></div>'+footer('Run analysis','play')+'</form>')
   const form=$('#newJob')
+  showGitHubStatus(form)
   function choose(mode) {
     all('[data-mode]').forEach(b=>{
       const on=b.dataset.mode===mode, group=$('#'+b.dataset.mode)
@@ -138,15 +173,18 @@ function newJob(previous) {
 }
 async function submit(params,form) {
   const send=form.querySelector('[type=submit]')
+  if(send.disabled)return
   send.disabled=true
+  form.querySelector('#formError').hidden=true
   try{
-    const data=await api('',{method:'POST',body:JSON.stringify(params)})
+    const data=await api('/jobs',{method:'POST',body:JSON.stringify(params)})
     remember(data)
     if(modal.open&&form.isConnected){modal.close();go(data.id)}
     else notice('Job submitted. Open it from Run history.')
   }catch(e){
     if(e.status===401 && form.isConnected && modal.open) unlock(()=>newJob(params))
-    else errorLine(explain(e))
+    else if(form.isConnected && modal.open) errorLine(explain(e))
+    else notice(explain(e))
   }finally{send.disabled=false}
 }
 function unlock(after) {
@@ -156,6 +194,7 @@ function unlock(after) {
   $('#connect').onsubmit=e=>{
     e.preventDefault()
     accessKey=e.target.elements.key.value
+    e.target.reset()
     modal.close()
     actionAfterUnlock()
   }
@@ -186,7 +225,8 @@ function statePanel(title,description,actions='',progress=false) {
   content.innerHTML='<section class="panel state">'+(progress?'<div class="spinner"></div>':icon('pulse',32))+'<h1>'+esc(title)+'</h1><p>'+esc(description)+'</p><div class="actions">'+actions+'</div></section>'
 }
 function retryActions() {
-  return '<button class="secondary" data-action="open">Open job</button><button class="primary" data-action="again">New analysis</button>'
+  return '<button class="secondary" data-action="open">Open job</button><button class="secondary" data-action="sample">Open offline sample</button>'+
+    '<button class="primary" data-action="again">'+(job?'Review and retry':'New analysis')+'</button>'
 }
 function indexReport() {
   graph=indexGraph(report)
@@ -206,7 +246,7 @@ async function load(id,token) {
       if(token!==run)return
       report=sample.report;sources=sample.sources
     }else{
-      const state=await api('/'+id)
+      const state=await api('/jobs/'+id)
       if(token!==run)return
       const previous=job?.status
       remember(state);job=state
@@ -218,10 +258,13 @@ async function load(id,token) {
         return
       }
       if(job.status!=='succeeded') {
-        statePanel(job.status==='cancelled'?'Analysis cancelled':'Analysis failed',explain(job.error||{}),retryActions())
+        const title=job.status==='cancelled'?'Analysis cancelled':
+          job.error?.code==='GITHUB_RATE_LIMIT'?'GitHub rate limit reached':
+          job.error?.code==='GITHUB_QUOTA_LOW'?'Not enough GitHub requests available':'Analysis failed'
+        statePanel(title,explain(job.error||{},job.updated_at),retryActions())
         return
       }
-      const result=await api('/'+id+'/report')
+      const result=await api('/jobs/'+id+'/report')
       if(token!==run)return
       report=result
     }
@@ -326,6 +369,13 @@ function row(key,v,i) {
   return '<button class="row '+key+'" data-detail="'+key+':'+i+'">'+prefix+'<span class="grow"><strong>'+esc(label)+'</strong><span class="sub">'+esc(desc)+'</span></span>'+
    (extra?'<span class="row-meta">'+esc(extra)+'</span>':'')+icon('right',16)+'</button>'
 }
+function sampleGuide() {
+  if(activeID!=='sample')return ''
+  const i=lists.issues.findIndex(f=>f.rule==='PY_SIGNATURE_INCOMPATIBLE')
+  if(i<0)return ''
+  return '<div class="sampleGuide"><span>Offline sample · No GitHub or LLM requests</span>'+
+    '<button class="textBtn" data-detail="issues:'+i+'">Why was checkout flagged? '+icon('arrow',15)+'</button></div>'
+}
 function summaryPanel() {
   const key=lists.issues.length?'issues':lists.changes.length?'changes':'diagnostics'
   const title=key==='issues'?'Compatibility issues':titles[key]
@@ -345,7 +395,7 @@ function coverageNote() {
   return '<div class="coverage">'+icon('alert',16)+'<span>Traversal limit reached. '+label+'</span><button class="textBtn" data-page="diagnostics">Diagnostics '+icon('arrow',15)+'</button></div>'
 }
 function overview() {
-  content.innerHTML=hero()+metrics()+coverageNote()+'<div class="visuals">'+mapHTML(false,graph,'')+breakdown()+'</div>'+summaryPanel()+audit()
+  content.innerHTML=hero()+sampleGuide()+metrics()+coverageNote()+'<div class="visuals">'+mapHTML(false,graph,'')+breakdown()+'</div>'+summaryPanel()+audit()
   dispose=mountGraph(graph,'',false,nodeDetails)
 }
 function nodeDetails(n) {
@@ -353,14 +403,17 @@ function nodeDetails(n) {
   const [key,i]=n.detail.split(':')
   detail(key,+i)
 }
-function fullGraph() {
-  const roots=focus?[focus]:graph.roots.filter(r=>graph.byRoot.get(r).length)
+function fullGraph(testPreview=false) {
+  const toggle=focus && graph.testPaths.some(p=>p.root===focus)
+    ? '<button class="textBtn" id="switchPaths">'+(testPreview?'Show other dependents':'Focus on test paths')+' '+icon('arrow',15)+'</button>'
+    : ''
   content.innerHTML=hero()+coverageNote()+mapHTML(true,graph,focus)+
-    '<p class="note">Impact flows from a changed symbol to its dependents. The map previews selected paths and may combine intermediate steps. Select a node for evidence or choose one change to inspect its paths.</p>'+
+    '<p class="note">Impact flows from a changed symbol to its dependents. The map previews selected paths and may combine intermediate steps. Select a node for evidence. '+toggle+'</p>'+
     '<section class="panel"><div class="panel-title"><h2>Dependency paths</h2><span id="graphCount"></span></div><div id="rows"></div><div id="pager"></div></section>'
-  dispose=mountGraph(graph,focus,true,nodeDetails)
+  dispose=mountGraph(graph,focus,true,nodeDetails,testPreview)
+  if(toggle)$('#switchPaths').onclick=()=>{dispose?.();fullGraph(!testPreview)}
   $('#focus').onchange=e=>{focus=e.target.value;offset=0;render()}
-  const selected=focus? new Set(graph.byRoot.get(roots[0]).map(x=>+x.detail.split(':')[1])):null
+  const selected=focus? new Set(graph.byRoot.get(focus).map(x=>+x.detail.split(':')[1])):null
   const items=selected?[...selected]:report.findings.map((_,i)=>i).filter(i=>report.findings[i].status==='POTENTIAL_IMPACT')
   $('#graphCount').textContent=num(items.length)+' paths'
   paginate(items,i=>row('impact',report.findings[i],i).replace('data-detail="impact:', 'data-detail="findings:'))
@@ -405,10 +458,10 @@ function listPage() {
   if($('#kind'))$('#kind').onchange=e=>{kind=e.target.value;update()}
   update()
 }
-function render() {
+function render(testPreview=false) {
   dispose?.();dispose=null;nav()
   if(page==='overview')overview()
-  else if(page==='graph')fullGraph()
+  else if(page==='graph')fullGraph(testPreview)
   else if(page==='history')historyPage()
   else listPage()
 }
@@ -430,6 +483,7 @@ function detail(key,i) {
   const v=(key==='findings'?report.findings:lists[key])[i]
   if(!v)return
   let html='',title=''
+  const walkthrough=activeID==='sample' && v.rule==='PY_SIGNATURE_INCOMPATIBLE'
   if(key==='changes') {
     title=titleCase(v.kind)+' '+(v.after||v.before).kind.toLowerCase()
     const paths=graph.byRoot.get(v.symbol)||[]
@@ -450,11 +504,19 @@ function detail(key,i) {
     title=ruleNames[v.rule]||v.rule
     html='<div class="inline">'+tag(v.status.replaceAll('_',' '),v.status==='VERIFIED_STATIC'?'red':'blue')+tag(v.severity)+'</div>'+
       '<h4 class="mono">'+esc(v.subject)+'</h4><p>'+esc(v.message)+'</p>'
-    if(v.status==='VERIFIED_STATIC')html+='<p>'+(v.rule==='PY_SIGNATURE_INCOMPATIBLE'?'Compare the caller with the updated parameters, then update the arguments or restore a compatible default.':'Check for a replacement definition and update remaining imports and calls.')+'</p>'
+    if(v.status==='VERIFIED_STATIC' && !walkthrough)html+='<p>'+(v.rule==='PY_SIGNATURE_INCOMPATIBLE'?'Compare the caller with the updated parameters, then update the arguments or restore a compatible default.':'Check for a replacement definition and update remaining imports and calls.')+'</p>'
     if(v.path.length) html+='<h4>Dependency path</h4>'+trace(v.path,v.head_evidence.length?'head':'base')
     else html+=(v.base_evidence.length||v.head_evidence.length?'<h4>Source evidence</h4>':'')+['base','head'].flatMap(rev=>v[rev+'_evidence'].map(loc=>evidence(loc,rev))).join('')
   }
+  if(walkthrough){
+    const changed=lists.changes.find(c=>c.symbol.endsWith(':Gateway.charge'))
+    if(changed)html+='<div class="actions"><button class="primary" data-preview="tests" data-focus="'+esc(changed.symbol)+'">'+icon('graph',16)+'Trace impact</button></div>'
+  }
   showDialog(title,html,true)
+  if(walkthrough){
+    modal.classList.add('walkthrough')
+    all('#modal .codeView').forEach(el=>el.open=true)
+  }
 }
 function search() {
   if(!report)return
@@ -483,12 +545,13 @@ function exportReport() {
 async function cancel(){
   const id=activeID
   try{
-    const result=await api('/'+id,{method:'DELETE'})
+    const result=await api('/jobs/'+id,{method:'DELETE'})
     if(id===activeID){remember(result);navigate()}
   }catch(e){notice(explain(e))}
 }
 const actions={
   menu:()=>setRail($('#menu').getAttribute('aria-expanded')!=='true'),
+  sample:()=>{if(modal.open)modal.close();go('sample')},
   new:()=>newJob(),again:()=>newJob(job?.request),open:openJob,export:exportReport,settings:configure,
   cancel,retry:navigate,search,close:()=>modal.close(),access:()=>unlock(navigate),
   clear:()=>{history=[];save('jobs',history);if(page==='history')historyPage();notice('Local history cleared')},
@@ -510,7 +573,7 @@ document.addEventListener('click',e=>{
       page=key;window.scrollTo(0,0)
     }
     offset=0;query='';focus=d.focus||'';kind=d.slice||''
-    render()
+    render(d.preview==='tests')
   }
   if(target.closest('#rail')&&matchMedia('(max-width: 900px)').matches)setRail(false)
 })

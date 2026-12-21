@@ -160,6 +160,11 @@ input::placeholder{color:#8390a2}
 .empty b{color:var(--text)}
 .state{padding-block:80px}
 .state>svg{color:var(--mint)}
+.state .actions{flex-wrap:wrap;justify-content:center}
+.connection,.sampleGuide{display:flex;gap:8px 16px;flex-wrap:wrap;align-items:center;justify-content:space-between;font-size:12px;color:var(--soft)}
+.connection{border-top:1px solid var(--line);margin-top:18px;padding-top:14px}
+.connection .paused{color:#e8c282}
+.sampleGuide{margin:-6px 0 17px;padding:10px 14px;background:#101e20;border-radius:8px;border:1px solid #1d3938}
 .state p{max-width:530px;overflow-wrap:anywhere}
 .state h1{color:var(--text);margin:8px}
 .spinner{width:32px;height:32px;border-radius:50%;border:3px solid #244942;border-top-color:var(--mint);animation:spin 1s linear infinite}
@@ -174,6 +179,12 @@ dialog::backdrop,#shade{background:#04070cb8;backdrop-filter:blur(4px)}
 .dialog-content h4:not(:first-child){margin-top:20px}
 .dialog-content h4.mono{font-size:15px;color:var(--text)}
 .dialog-content .inline{gap:8px}
+.walkthrough .dialog-content{padding-block:15px}
+.walkthrough .codeView{margin:7px 0;padding:8px 11px}
+.walkthrough .codeView summary{margin-bottom:5px}
+.walkthrough pre{padding:6px 10px}
+.walkthrough .actions{margin-top:13px}
+.walkthrough .dialog-content h4:not(:first-child){margin-top:12px}
 dialog label:not(.query){display:flex;flex-direction:column;font-size:13px;gap:8px;min-width:0;color:#d7dfe9}
 dialog label input{height:41px;color:var(--text)}
 .pair,.switch{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:13px}

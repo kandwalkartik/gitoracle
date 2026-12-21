@@ -51,3 +51,13 @@ test('an unchanged comparison has no invented nodes or edges', () => {
   assert.deepEqual(nodes, [])
   assert.deepEqual(links, [])
 })
+
+test('the guided preview isolates checkout while retaining the full dependency view', () => {
+  const change = 'payments.gateway:Gateway.charge'
+  const preview = project(graph, change, true, true)
+  const full = project(graph, change, true)
+  assert.deepEqual(preview.columns.map(c => c.length), [1, 1, 1])
+  assert.equal(preview.columns[1][0].id, 'payments.checkout:checkout')
+  assert.ok(preview.columns[2][0].id.endsWith('test_checkout'))
+  assert.ok(full.nodes.length > preview.nodes.length)
+})

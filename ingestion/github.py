@@ -6,7 +6,10 @@ import binascii
 import hashlib
 import io
 import json
+import math
 import re
+import threading
+import time
 import tokenize
 from dataclasses import dataclass
 from pathlib import PurePosixPath
@@ -102,31 +105,94 @@ class SourceFile:
     size: int
 
 
+def _seconds(value: str) -> int | None:
+    # GitHub supplies integer counts, seconds and epoch timestamps.
+    if value.isascii() and value.isdecimal() and len(value) <= 12:
+        return int(value)
+    return None
+
+
+class GitHubCooldown:
+    """Share one monotonic retry deadline across jobs using the same credential."""
+    def __init__(self):
+        self._lock = threading.Lock()
+        self._until = 0.0
+
+    def pause(self, seconds: int) -> None:
+        with self._lock:
+            self._until = max(self._until, time.monotonic() + seconds)
+
+    def retry_after(self) -> int:
+        with self._lock:
+            return max(0, math.ceil(self._until - time.monotonic()))
+
+    def check(self) -> None:
+        delay = self.retry_after()
+        if delay:
+            raise AnalysisError("GITHUB_RATE_LIMIT", "GitHub request allowance exhausted", delay)
+
+
 class GitHubClient:
-    def __init__(self, client: httpx.Client, limits: Limits, checkpoint: Callable[[], None]):
+    def __init__(self, client: httpx.Client, limits: Limits, checkpoint: Callable[[], None],
+                 cooldown: GitHubCooldown | None = None):
         self.client, self.limits, self.checkpoint = client, limits, checkpoint
+        self.cooldown = cooldown or GitHubCooldown()
         self.requests = 0
         self.remaining: int | None = None
+        self.reset_at: int | None = None
+
+    def _reset_delay(self) -> int | None:
+        if self.reset_at is None:
+            return None
+        delay = math.ceil(self.reset_at - time.time())
+        return delay if delay > 0 else None
+
+    def _observe_quota(self, response: httpx.Response) -> None:
+        headers = response.headers
+        self.remaining = _seconds(headers.get("x-ratelimit-remaining", ""))
+        self.reset_at = _seconds(headers.get("x-ratelimit-reset", ""))
+        retry = _seconds(headers.get("retry-after", ""))
+        status = response.status_code
+        limited = status == 429 or (status == 403 and (self.remaining == 0 or retry is not None))
+        if status == 403 and not limited:
+            # Some secondary limits only identify themselves in GitHub's message.
+            # Inspect a bounded prefix, never return the provider's raw error.
+            prefix = next(response.iter_bytes(chunk_size=4096), b"").lower()
+            limited = b"rate limit" in prefix
+        if limited or self.remaining == 0:
+            # A 200 with zero left is still useful. Block the *next* request.
+            reset = self._reset_delay() if self.remaining == 0 else None
+            delay = max(retry or 0, reset or 0) or 60
+            self.cooldown.pause(delay)
+            if limited:
+                raise AnalysisError("GITHUB_RATE_LIMIT", "GitHub rate limit reached", delay)
+
+    def check_blob_budget(self, count: int) -> None:
+        """Each uncached unique blob costs one more request, even at depth 0."""
+        if not count:
+            return
+        self.cooldown.check()
+        if self.requests + count > self.limits.max_requests:
+            raise AnalysisError("REQUEST_BUDGET", "Comparison exceeds the per-job GitHub request budget")
+        if self.remaining is not None and count > self.remaining:
+            # Other, smaller jobs may still fit. Do not start a global cooldown.
+            raise AnalysisError("GITHUB_QUOTA_LOW",
+                f"Need {count} more GitHub requests for uncached files, but only {self.remaining} remain.",
+                self._reset_delay())
 
     def _json(self, path: str, *, params: dict | None = None) -> dict:
         self.checkpoint()
+        self.cooldown.check()
         if self.requests >= self.limits.max_requests:
             raise AnalysisError("REQUEST_BUDGET", "GitHub request budget exceeded; choose a smaller repository")
-        if self.remaining == 0:
-            raise AnalysisError("GITHUB_RATE_LIMIT", "GitHub request allowance exhausted; retry later")
         self.requests += 1
         try:
             # Never follow redirects or use URLs supplied by repository content.
             with self.client.stream("GET", API_ORIGIN + path, params=params, follow_redirects=False) as response:
-                remaining = response.headers.get("x-ratelimit-remaining", "")
-                if remaining.isdecimal():
-                    self.remaining = int(remaining)
-                if response.status_code == 429 or (response.status_code == 403 and
-                       (self.remaining == 0 or response.headers.get("retry-after"))):
-                    retry = response.headers.get("retry-after", "")
-                    raise AnalysisError("GITHUB_RATE_LIMIT", "GitHub rate limit reached; retry later",
-                                        min(int(retry), 86400) if retry.isdecimal() else None)
-                if response.status_code in {401, 403, 404}:
+                self._observe_quota(response)
+                if response.status_code == 401:
+                    raise AnalysisError("GITHUB_AUTH", "GitHub rejected the server credential")
+                if response.status_code in {403, 404}:
                     raise AnalysisError("GITHUB_NOT_ACCESSIBLE", "Public repository, revision or object is unavailable")
                 if response.status_code != 200:
                     raise AnalysisError("GITHUB_UPSTREAM", f"GitHub returned HTTP {response.status_code}")

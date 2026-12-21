@@ -25,7 +25,7 @@ class DashboardTests(unittest.TestCase):
     def test_dashboard_assets_and_docs(self):
         home = self.client.get("/")
         self.assertEqual(home.status_code, 200)
-        self.assertIn('src="/dashboard/app.js"', home.text)
+        self.assertIn('src="/dashboard/app.js?v=2"', home.text)
         self.assertIn("script-src 'self'", home.headers["content-security-policy"])
         self.assertNotIn("test-service-key", home.text)
         for asset, mime in (("style.css", "text/css"), ("mark.svg", "image/svg+xml"),
@@ -35,6 +35,10 @@ class DashboardTests(unittest.TestCase):
                 response = self.client.get("/dashboard/" + asset)
                 self.assertEqual(response.status_code, 200)
                 self.assertIn(mime, response.headers["content-type"])
+                self.assertEqual(response.headers["cache-control"], "no-cache")
+                cached = self.client.get("/dashboard/" + asset, headers={"If-None-Match": response.headers["etag"]})
+                self.assertEqual(cached.status_code, 304)
+                self.assertEqual(cached.headers["cache-control"], "no-cache")
         for font in ("mono", "ui", "ui-bold"):
             self.assertEqual(self.client.get(f"/dashboard/fonts/{font}.woff").content[:4], b"wOFF")
         self.assertEqual(self.client.get("/docs").status_code, 200)

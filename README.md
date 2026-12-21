@@ -35,7 +35,7 @@ User Input
     │
     ├─► agent_core.py (Single ReAct Agent + HITL + Zonal Anchoring)
     │       │
-    │       ├─► model_client.py (LLMLoadBalancer) ──► Groq API Client Pool (O(1) Failover)
+    │       ├─► model_client.py (LLMLoadBalancer) ──► Groq API Client Pool (round-robin failover)
     │       │
     │       └─► mcp_bridge.py ──► mcp_server.py ──► GitHub REST API
     │                                   │
@@ -59,7 +59,7 @@ User Input
 | `conversation_store.py` | JSON session persistence across restarts |
 | `health_check.py` | Pre-flight connectivity check |
 | `cli.py` | Unified project entry point |
-| `model_client.py` | LLMLoadBalancer with O(1) scheduling, monotonic cooldown failover, and metrics |
+| `model_client.py` | LLMLoadBalancer with round-robin selection, cooldowns and metrics. Each selection scans O(k) clients for k keys. |
 | `api_server.py` | FastAPI backend with autocomplete suggestion API and diagnostic key metrics |
 | `a2a_card.py` | A2A agent card for external discoverability |
 | `param_test.py` | LLM parameter optimiser (temperature + top_p grid search) |
@@ -80,7 +80,7 @@ Copy `.env.example` to `.env`, then fill in your values:
 ```
 GITHUB_TOKEN=ghp_your_token_here      # optional but recommended (5,000 req/hr)
 LLM_BACKEND=groq                      # "groq" (cloud) or "ollama" (local)
-GROQ_API_KEY=gsk_key1,gsk_key2,...    # Comma-separated list of Groq keys for O(1) failover load balancing
+GROQ_API_KEY=gsk_key1,gsk_key2,...    # Comma-separated list of Groq keys for round-robin failover
 ```
 Get free Groq keys at: **console.groq.com** → API Keys (you can add multiple keys separated by commas for failover support).
 

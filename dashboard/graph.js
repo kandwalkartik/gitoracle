@@ -20,7 +20,7 @@ export function indexGraph(report) {
   return {byRoot, roots, tests, testPaths}
 }
 
-export function project(graph, filter, expanded) {
+export function project(graph, filter, expanded, testPreview=false) {
   const {byRoot, roots, tests, testPaths} = graph
   const max = expanded ? 8 : 4
   const columns = [[],[],[]], links = [], nodeMap = new Map()
@@ -73,7 +73,7 @@ export function project(graph, filter, expanded) {
       addPath(p.root,p,true)
     }
   }
-  if (!relevant.length || (filter && expanded)) {
+  if (!relevant.length || (filter && expanded && !testPreview)) {
     const focus=filter ? [filter] : roots.filter(r=>byRoot.get(r).length).slice(0,max)
     for (const root of focus) {
       const items=byRoot.get(root)||[]
@@ -96,9 +96,9 @@ export function mapHTML(expanded,graph,filter) {
     '</div></div><div class="legend" id="mapLegend"></div></section>'
 }
 
-export function mountGraph(graph,filter,expanded,onNode) {
+export function mountGraph(graph,filter,expanded,onNode,testPreview=false) {
   const stage=$('#drawing'), plane=$('.plane')
-  const {columns,links,nodes}=project(graph,filter,expanded)
+  const {columns,links,nodes}=project(graph,filter,expanded,testPreview)
   if (!links.length) {
     stage.innerHTML='<div class="empty">'+icon('graph',30)+'<b>No paths to display</b><p>There are no resolved dependents in this selection.</p></div>'
     $('.zoom').hidden=true

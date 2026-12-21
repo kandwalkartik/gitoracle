@@ -1,6 +1,6 @@
 # M3 — Immutable GitHub ingestion and deterministic REST API
 
-Status: implemented, locally validated, ready for M4 UI integration. The V2 service intentionally runs independently of the legacy LLM chatbot (`api_server.py`). The old application and its session storage, mutable instrumentation and CORS settings are not migrated or exposed by V2.
+The [M4 dashboard](05_m4_dashboard.md) uses this API. The V2 service intentionally runs independently of the legacy LLM chatbot (`api_server.py`). The old application and its session storage, mutable instrumentation and CORS settings are not migrated or exposed by V2.
 
 ## Architecture
 
@@ -15,6 +15,15 @@ HTTP client -> FastAPI /api/v2/jobs -> bounded single-worker queue
 ```
 
 Repository contents are read-only data. V2 never checks out or executes repository code, runs user tests, calls an LLM, or sends code to an external model.
+
+## Request handling for the V2 dashboard
+
+V1's optional Groq backend rotates model clients. V2 makes zero model requests. It uses a bounded job queue, a single worker, one optional GitHub token and a cache keyed by immutable revisions. The worker checks current repository visibility and resolves the requested refs before consulting the report cache.
+
+- `GET /api/v2/github/status` returns `token_configured` and `retry_after` in seconds. It respects the same service access key as the job API and uses no upstream calls.
+- On a report cache miss, plan both snapshots and count unique Python blobs missing from the cached sources. If GitHub reports a positive but insufficient allowance, the job fails with `GITHUB_QUOTA_LOW` before any blob downloads. Smaller comparisons can still run. This check estimates demand at that moment. Other clients may consume the allowance concurrently.
+- On exhaustion, the worker honors the later applicable GitHub reset or retry deadline, with a 60-second fallback when the server gives no usable timing. A successful final response still counts toward the report. The cooldown is per process and disappears on restart. There are no automatic GitHub retries.
+- During the pause, already queued jobs fail locally with `GITHUB_RATE_LIMIT`. New submissions receive HTTP 429 with a `Retry-After` header. Completed jobs, cached reports by ID and the sample remain readable. Invalid GitHub credentials return a separate job error, `GITHUB_AUTH`.
 
 ## Start the API
 
@@ -116,6 +125,6 @@ With `max_nodes=20`, the comparison returned 261 changed symbols, 944 potential-
 
 A cold comparison of these two revisions requires an estimated 62 actual GitHub REST calls (57 unique blobs + 5 metadata/tree requests), more than the published 60 request/hour anonymous quota, so use **one** suitably restricted read-only GitHub token for this example; the warm comparison requires only three metadata/ref requests. Live upstream network validation is still pending. No LLM API key is necessary.
 
-## Next: M4
+## Dashboard follow-up
 
-Build a distinct developer UI around the new job/report contract: repository input, branch/SHA or PR selection, loading/progress/error states, source evidence links, compatibility/impact summary, recommended tests and graph view. Add bounded optional explanation only after this deterministic workflow is usable; leave the old chat service isolated. A live external GitHub token smoke, multi-user access, production quotas, CI/containerization and cloud deployment are still pending.
+The [M4 dashboard](05_m4_dashboard.md) is available on the same local server. The counts above describe the earlier M3 revisions. Replaying the dashboard stabilization snapshot against the original 15 Python files on main with simulated GitHub responses required 65 requests on a cold cache and 3 on a report cache hit. With an initial allowance of 60, the preflight stopped after 5 metadata and tree requests, before downloading blobs. Counts depend on the revisions, cache and repository. No live token was used for this replay.
